@@ -650,13 +650,18 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                                 <button
                                     type="button"
                                     onClick={() => sendTestSMSMutation.mutate()}
-                                    disabled={sendTestSMSMutation.isPending || !message || !testPhoneNumber}
-                                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                                    disabled={sendTestSMSMutation.isPending || !message.trim() || !testPhoneNumber.trim()}
+                                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                                 >
                                     {sendTestSMSMutation.isPending ? 'Sending...' : 'Send Test Now'}
                                     {!sendTestSMSMutation.isPending && <Send className="h-3.5 w-3.5" />}
                                 </button>
                             </div>
+                            {!message.trim() && (
+                                <p className="text-[11px] text-amber-600 font-medium pt-0.5">
+                                    💡 Tip: Type a message or click one of the templates above first.
+                                </p>
+                            )}
                         </div>
                     )}
 
