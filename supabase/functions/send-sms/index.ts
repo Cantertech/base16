@@ -28,6 +28,27 @@ async function parseJsonSafe(res: Response) {
     }
 }
 
+async function sendViaSasuSync(apiKey: string, sender: string, recipients: string[], message: string) {
+    const res = await fetch('https://sms.sasusync.com/api/v1/send', {
+        method: 'POST',
+        headers: {
+            'X-API-Key': apiKey,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+        },
+        body: JSON.stringify({
+            sender,
+            recipients,
+            message,
+        }),
+    });
+    const { json, rawText } = await parseJsonSafe(res);
+    if (!res.ok || json?.success === false) {
+        throw new Error(`SasuSync HTTP ${res.status}: ${json?.detail || json?.message || rawText.slice(0, 150)}`);
+    }
+    return json;
+}
+
 async function sendViaArkesel(apiKey: string, sender: string, recipients: string[], message: string) {
     const res = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
         method: 'POST',
@@ -110,6 +131,9 @@ serve(async (req) => {
 
         const { recipients, phoneNumbers, message, senderId: requestedSenderId } = await req.json();
 
+        const sasuSyncApiKey = Deno.env.get('SASUSYNC_API_KEY');
+        const sasuSyncSender = Deno.env.get('SASUSYNC_SENDER_ID') || requestedSenderId || 'Amanpene';
+
         const arkeselApiKey = Deno.env.get('ARKESEL_API_KEY');
         const arkeselSender = Deno.env.get('ARKESEL_SENDER_ID') || requestedSenderId || 'Base16';
 
@@ -117,21 +141,35 @@ serve(async (req) => {
         const hubtelSecret = Deno.env.get('HUBTEL_CLIENT_SECRET');
         const hubtelSender = Deno.env.get('HUBTEL_SENDER_ID') || requestedSenderId || 'Base16';
 
-        const useArkesel = Boolean(arkeselApiKey);
-        if (!useArkesel && (!hubtelId || !hubtelSecret)) {
-            throw new Error('SMS credentials missing. Set ARKESEL_API_KEY (or HUBTEL_CLIENT_ID + HUBTEL_CLIENT_SECRET) in Supabase Edge Function secrets.');
+        const useSasuSync = Boolean(sasuSyncApiKey);
+        const useArkesel = !useSasuSync && Boolean(arkeselApiKey);
+        const useHubtel = !useSasuSync && !useArkesel && Boolean(hubtelId && hubtelSecret);
+
+        if (!useSasuSync && !useArkesel && !useHubtel) {
+            throw new Error('SMS credentials missing. Set SASUSYNC_API_KEY (or ARKESEL_API_KEY / HUBTEL_CLIENT_ID) in Supabase Edge Function secrets.');
         }
+
+        const activeProvider = useSasuSync ? 'sasusync' : useArkesel ? 'arkesel' : 'hubtel';
 
         // MODE A: Personalized Blast (Recipients Array with Vars)
         if (recipients && Array.isArray(recipients) && recipients.length > 0) {
             const hasVars = recipients.some((r) => r?.vars && Object.keys(r.vars).length > 0);
 
-            // Fast batch path when using Arkesel and all recipients share the same message
-            if (useArkesel && !hasVars) {
+            // Fast batch path when all recipients share the exact same message
+            if (!hasVars) {
                 const formatted = recipients.map((r) => formatGhanaPhone(r.phone)).filter((p) => p.length >= 10);
                 if (formatted.length === 0) throw new Error('No valid phone numbers provided.');
-                const data = await sendViaArkesel(arkeselApiKey, arkeselSender, formatted, message);
-                return new Response(JSON.stringify({ success: true, provider: 'arkesel', count: formatted.length, data }), {
+
+                let data;
+                if (useSasuSync) {
+                    data = await sendViaSasuSync(sasuSyncApiKey, sasuSyncSender, formatted, message);
+                } else if (useArkesel) {
+                    data = await sendViaArkesel(arkeselApiKey, arkeselSender, formatted, message);
+                } else {
+                    data = await sendViaHubtel(hubtelId, hubtelSecret, hubtelSender, formatted.join(','), message);
+                }
+
+                return new Response(JSON.stringify({ success: true, provider: activeProvider, count: formatted.length, data }), {
                     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
                     status: 200,
                 });
@@ -149,16 +187,21 @@ serve(async (req) => {
                     return { to: r.phone, error: 'Invalid phone format' };
                 }
                 try {
-                    const data = useArkesel
-                        ? await sendViaArkesel(arkeselApiKey, arkeselSender, [to], personalizedMsg)
-                        : await sendViaHubtel(hubtelId, hubtelSecret, hubtelSender, to, personalizedMsg);
+                    let data;
+                    if (useSasuSync) {
+                        data = await sendViaSasuSync(sasuSyncApiKey, sasuSyncSender, [to], personalizedMsg);
+                    } else if (useArkesel) {
+                        data = await sendViaArkesel(arkeselApiKey, arkeselSender, [to], personalizedMsg);
+                    } else {
+                        data = await sendViaHubtel(hubtelId, hubtelSecret, hubtelSender, to, personalizedMsg);
+                    }
                     return { to, status: data?.status || 'sent', data };
                 } catch (e) {
                     return { to, error: e.message };
                 }
             }));
 
-            return new Response(JSON.stringify({ success: true, provider: useArkesel ? 'arkesel' : 'hubtel', count: results.length, sample: results[0] }), {
+            return new Response(JSON.stringify({ success: true, provider: activeProvider, count: results.length, sample: results[0] }), {
                 headers: { ...corsHeaders, 'Content-Type': 'application/json' },
                 status: 200,
             });
@@ -170,11 +213,16 @@ serve(async (req) => {
             const formatted = rawList.map(formatGhanaPhone).filter((p) => p.length >= 10);
             if (formatted.length === 0) throw new Error('No valid phone numbers provided.');
 
-            const data = useArkesel
-                ? await sendViaArkesel(arkeselApiKey, arkeselSender, formatted, message)
-                : await sendViaHubtel(hubtelId, hubtelSecret, hubtelSender, formatted.join(','), message);
+            let data;
+            if (useSasuSync) {
+                data = await sendViaSasuSync(sasuSyncApiKey, sasuSyncSender, formatted, message);
+            } else if (useArkesel) {
+                data = await sendViaArkesel(arkeselApiKey, arkeselSender, formatted, message);
+            } else {
+                data = await sendViaHubtel(hubtelId, hubtelSecret, hubtelSender, formatted.join(','), message);
+            }
 
-            return new Response(JSON.stringify({ success: true, provider: useArkesel ? 'arkesel' : 'hubtel', count: formatted.length, apiResponse: data }), {
+            return new Response(JSON.stringify({ success: true, provider: activeProvider, count: formatted.length, apiResponse: data }), {
                 headers: { ...corsHeaders, 'Content-Type': 'application/json' },
                 status: 200,
             });

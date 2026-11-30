@@ -537,65 +537,155 @@ export const ExamPublishingPanel: React.FC = () => {
 interface ReleaseConfigModalProps {
     data: { className: string; studentCount: number; validPhones: number };
     onClose: () => void;
-    onConfirm: (className: string, sendSms: boolean) => void;
+    onConfirm: (className: string, smsOption: 'none' | 'portal' | 'full') => void;
     isProcessing: boolean;
 }
 
 const ReleaseConfigModal: React.FC<ReleaseConfigModalProps> = ({ data, onClose, onConfirm, isProcessing }) => {
-    const [sendSms, setSendSms] = React.useState(true);
+    const [publishToApp, setPublishToApp] = React.useState(true);
+    const [smsOption, setSmsOption] = React.useState<'none' | 'portal' | 'full'>('portal');
+
+    const estCredits = smsOption === 'full' ? data.validPhones * 2 : smsOption === 'portal' ? data.validPhones * 1 : 0;
+    const estCostGHS = (estCredits * 0.03).toFixed(2);
 
     return (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-center justify-center p-4 backdrop-blur-[2px] animate-in fade-in duration-200">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 flex flex-col gap-5 animate-in zoom-in-95 duration-200">
-                <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-full bg-primary-50 flex items-center justify-center text-primary-600">
-                        <Send className="w-5 h-5" />
+            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 flex flex-col gap-4 animate-in zoom-in-95 duration-200">
+                <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 rounded-2xl bg-primary-50 flex items-center justify-center text-primary-600 font-bold">
+                            <Send className="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h3 className="font-black text-slate-800 text-base">Release Report Cards</h3>
+                            <p className="text-xs text-slate-500 font-medium">{data.className} • {data.studentCount} Students ({data.validPhones} reachable via phone)</p>
+                        </div>
                     </div>
-                    <div>
-                        <h3 className="font-bold text-slate-800">Release Report Cards</h3>
-                        <p className="text-xs text-slate-400">{data.className}</p>
+                    <button onClick={onClose} disabled={isProcessing} className="text-slate-400 hover:text-slate-600 p-1">
+                        <X className="w-4 h-4" />
+                    </button>
+                </div>
+
+                {/* Channel 1: Parent App & Web Portal */}
+                <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200/80 space-y-2">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                            type="checkbox"
+                            checked={publishToApp}
+                            onChange={(e) => setPublishToApp(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                        />
+                        <div className="text-xs flex-1">
+                            <div className="flex items-center justify-between">
+                                <span className="font-bold text-slate-800">Publish to Parent App & Portal</span>
+                                <span className="text-[10px] font-black uppercase tracking-wider text-green-700 bg-green-100 px-2 py-0.5 rounded-full">Included Free</span>
+                            </div>
+                            <p className="text-slate-500 text-[11px] mt-0.5">Students and parents can log in anytime to view and print the full official report card.</p>
+                        </div>
+                    </label>
+                </div>
+
+                {/* Channel 2: SMS Options */}
+                <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">Direct SMS Dispatch</span>
+                        {smsOption !== 'none' && (
+                            <span className="text-primary-700 font-bold text-[11px]">
+                                {estCredits} Credits (~GHS {estCostGHS})
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 text-xs">
+                        {/* Option A: Full SMS */}
+                        <label
+                            onClick={() => setSmsOption('full')}
+                            className={`p-3 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                                smsOption === 'full' ? 'border-primary-600 bg-primary-50/60' : 'border-slate-100 hover:border-slate-200 bg-white'
+                            }`}
+                        >
+                            <input
+                                type="radio"
+                                name="smsOption"
+                                checked={smsOption === 'full'}
+                                onChange={() => setSmsOption('full')}
+                                className="mt-1 h-3.5 w-3.5 text-primary-600"
+                            />
+                            <div className="flex-1 space-y-0.5">
+                                <div className="flex justify-between items-center">
+                                    <span className="font-black text-slate-800">Full Terminal Results SMS</span>
+                                    <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md">2 SMS / Parent</span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 leading-snug">
+                                    Sends dense subjects, total score, position, remark, and login credentials directly in 1 continuous message.
+                                </p>
+                            </div>
+                        </label>
+
+                        {/* Option B: Alert + Link */}
+                        <label
+                            onClick={() => setSmsOption('portal')}
+                            className={`p-3 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                                smsOption === 'portal' ? 'border-primary-600 bg-primary-50/60' : 'border-slate-100 hover:border-slate-200 bg-white'
+                            }`}
+                        >
+                            <input
+                                type="radio"
+                                name="smsOption"
+                                checked={smsOption === 'portal'}
+                                onChange={() => setSmsOption('portal')}
+                                className="mt-1 h-3.5 w-3.5 text-primary-600"
+                            />
+                            <div className="flex-1 space-y-0.5">
+                                <div className="flex justify-between items-center">
+                                    <span className="font-black text-slate-800">Portal Alert & Login Link</span>
+                                    <span className="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-md">1 SMS / Parent</span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 leading-snug">
+                                    Sends a notification with Student ID, PIN, and link to view and download full report online.
+                                </p>
+                            </div>
+                        </label>
+
+                        {/* Option C: Do not send SMS */}
+                        <label
+                            onClick={() => setSmsOption('none')}
+                            className={`p-3 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                                smsOption === 'none' ? 'border-primary-600 bg-primary-50/60' : 'border-slate-100 hover:border-slate-200 bg-white'
+                            }`}
+                        >
+                            <input
+                                type="radio"
+                                name="smsOption"
+                                checked={smsOption === 'none'}
+                                onChange={() => setSmsOption('none')}
+                                className="mt-1 h-3.5 w-3.5 text-primary-600"
+                            />
+                            <div className="flex-1 space-y-0.5">
+                                <span className="font-black text-slate-800">Do Not Send SMS</span>
+                                <p className="text-[11px] text-slate-500 leading-snug">
+                                    Only publish digitally to the portal. Uses 0 SMS credits.
+                                </p>
+                            </div>
+                        </label>
                     </div>
                 </div>
 
-                <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-100 text-xs text-slate-600 leading-relaxed">
-                    <p>Releasing publishes report cards to the parent portal. You can choose to notify parents via SMS.</p>
-                    <div className="flex justify-between font-bold pt-1 text-slate-700">
-                        <span>Total Students:</span>
-                        <span>{data.studentCount}</span>
-                    </div>
-                    <div className="flex justify-between font-bold text-slate-700">
-                        <span>Valid Contacts:</span>
-                        <span>{data.validPhones} / {data.studentCount}</span>
-                    </div>
-                </div>
-
-                <label className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
-                    <input
-                        type="checkbox"
-                        checked={sendSms}
-                        onChange={(e) => setSendSms(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-primary-600 focus:ring-primary-500 cursor-pointer"
-                    />
-                    <div className="text-xs">
-                        <p className="font-bold text-slate-700">Send SMS Alerts to Parents</p>
-                        <p className="text-slate-400 mt-0.5">Sends a download link to parents with valid contact numbers.</p>
-                    </div>
-                </label>
-
-                <div className="flex gap-2">
+                <div className="flex gap-2.5 pt-2">
                     <button
                         onClick={onClose}
                         disabled={isProcessing}
-                        className="flex-1 py-3 text-xs font-black uppercase tracking-widest text-slate-500 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
+                        className="flex-1 py-3 text-xs font-black uppercase tracking-wider text-slate-600 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
                     >
                         Cancel
                     </button>
                     <button
-                        onClick={() => onConfirm(data.className, sendSms)}
+                        onClick={() => onConfirm(data.className, smsOption)}
                         disabled={isProcessing}
-                        className="flex-1 py-3 text-xs font-black uppercase tracking-widest text-white bg-primary-600 rounded-xl hover:bg-primary-700 transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-primary-100"
+                        className="flex-1 py-3 text-xs font-black uppercase tracking-wider text-white bg-primary-600 rounded-xl hover:bg-primary-700 transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-primary-200"
                     >
-                        {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} Confirm
+                        {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                        {isProcessing ? 'Releasing...' : 'Confirm & Release'}
                     </button>
                 </div>
             </div>

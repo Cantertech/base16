@@ -97,7 +97,7 @@ export interface ExamsContextValue {
     saveBulkRemarksMutation: any;
     resetSubjectMarksMutation: any;
     handleSaveConfig: (config: any) => void;
-    handleConfirmRelease: (className: string, sendSms: boolean) => void;
+    handleConfirmRelease: (className: string, smsOption: 'none' | 'portal' | 'full') => void;
     handleSubmitMarks: () => void;
     handleResetSubjectMarks: (className: string, subjectName: string) => void;
     saveMarks: () => void;

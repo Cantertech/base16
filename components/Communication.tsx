@@ -12,10 +12,14 @@ import {
     Clock,
     StickyNote,
     X,
-    Sparkles
+    Sparkles,
+    PhoneCall,
+    UserCheck,
+    UserX,
+    Smartphone
 } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
-import { sendHubtelSms, formatGhanaPhone } from '../utils/sms';
+import { sendHubtelSms, formatGhanaPhone, isRealParentPhone } from '../utils/sms';
 import { useCurrency } from '../contexts/CurrencyContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Loading from './Loading';
@@ -194,6 +198,9 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
     const [selectedClass, setSelectedClass] = useState('');
     const [targetStudentSearch, setTargetStudentSearch] = useState('');
     const [selectedStudent, setSelectedStudent] = useState<any>(null);
+    const [testPhoneNumber, setTestPhoneNumber] = useState('');
+    const [limitToOneSms, setLimitToOneSms] = useState(true);
+    const [showPreview, setShowPreview] = useState(false);
 
     const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -222,12 +229,131 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
     // Auto-select first class
     if (!selectedClass && classes.length > 0) setSelectedClass(classes[0]);
 
-    // Mutation
+    // Live Audience Count Query (counts total vs valid real phone numbers)
+    const { data: audienceStats = { total: 0, valid: 0, missing: 0 }, isFetching: countingAudience } = useQuery({
+        queryKey: ['audienceStats', schoolId, recipient, selectedClass, selectedStudent?.id, testPhoneNumber],
+        queryFn: async () => {
+            if (!schoolId) return { total: 0, valid: 0, missing: 0 };
+
+            if (recipient === 'Test Phone') {
+                const isValid = isRealParentPhone(testPhoneNumber);
+                return {
+                    total: testPhoneNumber ? 1 : 0,
+                    valid: isValid ? 1 : 0,
+                    missing: testPhoneNumber && !isValid ? 1 : 0
+                };
+            }
+
+            if (recipient === 'Single Student') {
+                if (!selectedStudent) return { total: 0, valid: 0, missing: 0 };
+                const isValid = isRealParentPhone(selectedStudent.parent_phone);
+                return {
+                    total: 1,
+                    valid: isValid ? 1 : 0,
+                    missing: isValid ? 0 : 1
+                };
+            }
+
+            if (recipient === 'Teachers') {
+                const { data } = await supabase
+                    .from('profiles')
+                    .select('phone_number')
+                    .eq('school_id', schoolId)
+                    .eq('role', 'teacher');
+                const list = data || [];
+                const validCount = list.filter((t: any) => isRealParentPhone(t.phone_number)).length;
+                return {
+                    total: list.length,
+                    valid: validCount,
+                    missing: list.length - validCount
+                };
+            }
+
+            // Student-based audiences: Debtors, All Parents, Results, Specific Class
+            let query = supabase
+                .from('students')
+                .select('parent_phone, balance')
+                .eq('school_id', schoolId);
+
+            if (recipient === 'Debtors') {
+                query = query.gt('balance', 0);
+            } else if (recipient === 'Specific Class' && selectedClass) {
+                query = query.eq('class', selectedClass);
+            }
+
+            const { data } = await query;
+            const list = data || [];
+            const validCount = list.filter((s: any) => isRealParentPhone(s.parent_phone)).length;
+            return {
+                total: list.length,
+                valid: validCount,
+                missing: list.length - validCount
+            };
+        },
+        enabled: !!schoolId
+    });
+
+    // Test SMS Mutation
+    const sendTestSMSMutation = useMutation({
+        mutationFn: async () => {
+            if (!message.trim()) throw new Error("Please type a message first.");
+            if (!testPhoneNumber.trim()) throw new Error("Please enter a test phone number.");
+            if (!isRealParentPhone(testPhoneNumber)) {
+                throw new Error("Invalid Ghana phone number (use format e.g. 0502560760).");
+            }
+            if (balance < 1) throw new Error("Insufficient SMS Balance.");
+
+            const PORTAL_LINK = 'https://base16.sixzones.com/login';
+            let testMessage = message;
+            testMessage = testMessage.split('{Parent Name}').join('Test Parent');
+            testMessage = testMessage.split('{Student Name}').join('Test Student');
+            testMessage = testMessage.split('{Student ID}').join('2026TEST01');
+            testMessage = testMessage.split('{PIN}').join('1234');
+            testMessage = testMessage.split('{Balance}').join('500');
+            testMessage = testMessage.split('{Due Date}').join('Month End');
+            testMessage = testMessage.split('{Total Score}').join('450/500');
+            testMessage = testMessage.split('{Position}').join('1st');
+            testMessage = testMessage.split('{Link}').join(PORTAL_LINK);
+
+            await sendHubtelSms({
+                recipients: [{ phone: testPhoneNumber }],
+                message: testMessage,
+                schoolName
+            });
+
+            await supabase.rpc('deduct_sms_credits', { p_school_id: schoolId, p_count: 1 });
+
+            await supabase.from('message_logs').insert({
+                school_id: schoolId,
+                date: new Date().toISOString().split('T')[0],
+                type: 'Test SMS',
+                recipient: testPhoneNumber,
+                content: testMessage,
+                status: 'Delivered'
+            });
+
+            return testPhoneNumber;
+        },
+        onSuccess: (target) => {
+            alert(`Test SMS sent successfully to ${target}!`);
+            queryClient.invalidateQueries({ queryKey: ['smsBalance', schoolId] });
+            queryClient.invalidateQueries({ queryKey: ['messageHistory', schoolId] });
+        },
+        onError: (error: any) => {
+            alert("Error sending Test SMS: " + (error.message || "Unknown error"));
+        }
+    });
+
+    // Blast Mutation
     const sendSMSMutation = useMutation({
         mutationFn: async () => {
             if (!message.trim()) throw new Error("Message is empty");
             if (balance < 1) throw new Error("Insufficient SMS Balance.");
             if (recipient === 'Single Student' && !selectedStudent) throw new Error("Please select a student first.");
+            if (recipient === 'Test Phone') {
+                if (!testPhoneNumber) throw new Error("Please enter a test phone number.");
+                return sendTestSMSMutation.mutateAsync();
+            }
 
             // 1. Fetch Recipients
             let recipientsData: any[] = [];
@@ -329,22 +455,26 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                 })) || [];
             }
 
-            recipientsData = recipientsData.filter(r => r.phone && r.phone.length >= 9);
+            // Exclude placeholders & invalid phones
+            recipientsData = recipientsData.filter(r => isRealParentPhone(r.phone));
 
-            if (recipientsData.length === 0) throw new Error("No valid recipients found.");
+            if (recipientsData.length === 0) throw new Error("No recipients with valid phone numbers found.");
 
-            const actualCost = recipientsData.length;
-            if (balance < actualCost) throw new Error(`Insufficient balance. You need ${actualCost} units but have ${balance}.`);
+            const unitsPerMsg = Math.ceil((message.length || 1) / 160) || 1;
+            const actualCost = recipientsData.length * unitsPerMsg;
+            if (balance < actualCost) {
+                throw new Error(`Insufficient balance. You need ${actualCost} SMS credits (${recipientsData.length} parents × ${unitsPerMsg} unit(s)) but have ${balance}.`);
+            }
 
             // Send SMS via Hubtel Gateway
-            await sendHubtelSms({
+            const result = await sendHubtelSms({
                 recipients: recipientsData,
                 message,
                 schoolName
             });
 
             // Deduct credits RPC
-            await supabase.rpc('deduct_sms_credits', { p_school_id: schoolId, p_count: recipientsData.length });
+            await supabase.rpc('deduct_sms_credits', { p_school_id: schoolId, p_count: result.count * unitsPerMsg });
 
             // Log message
             await supabase.from('message_logs').insert({
@@ -356,10 +486,12 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                 status: 'Delivered'
             });
 
-            return recipientsData.length;
+            return result;
         },
-        onSuccess: (count) => {
-            alert(`Success! Messages queued for ${count} recipients.`);
+        onSuccess: (result: any) => {
+            const count = typeof result === 'object' && result?.count !== undefined ? result.count : result;
+            const skippedText = result?.skipped ? ` (${result.skipped} without phone numbers skipped)` : '';
+            alert(`Success! Messages sent to ${count} recipient(s)${skippedText}.`);
             setMessage('');
             queryClient.invalidateQueries({ queryKey: ['smsBalance', schoolId] });
             queryClient.invalidateQueries({ queryKey: ['messageHistory', schoolId] });
@@ -402,11 +534,34 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
         }
     };
 
+    // Rendered Sample Preview for Parents
+    const sampleMessagePreview = React.useMemo(() => {
+        if (!message) return '';
+        const sampleParent = selectedStudent?.parent_name || 'Mrs. Rebecca Adwubi';
+        const sampleStudent = selectedStudent?.name || 'Baidoo Richard';
+        const sampleId = selectedStudent?.admission_no || '2026CR014114';
+        const samplePin = selectedStudent?.pin || '3815';
+        const sampleBalance = selectedStudent?.balance ? `${currency.code} ${selectedStudent.balance}` : `${currency.code} 450`;
+        const PORTAL_LINK = 'https://parent.base16schools.com/login';
+
+        let preview = message;
+        preview = preview.split('{Parent Name}').join(sampleParent);
+        preview = preview.split('{Student Name}').join(sampleStudent);
+        preview = preview.split('{Student ID}').join(sampleId);
+        preview = preview.split('{PIN}').join(samplePin);
+        preview = preview.split('{Balance}').join(sampleBalance);
+        preview = preview.split('{Due Date}').join('15th Dec');
+        preview = preview.split('{Total Score}').join('542/600 (88%)');
+        preview = preview.split('{Position}').join('3rd');
+        preview = preview.split('{Link}').join(PORTAL_LINK);
+        return preview;
+    }, [message, selectedStudent, currency.code]);
+
     const applyTemplate = (type: string) => {
-        if (type === 'fee') setMessage(`Dear {Parent Name}, kindly pay the outstanding ${currency.code} {Balance} for {Student Name} immediately to avoid any inconvenience.`);
-        if (type === 'result') setMessage("Good news {Parent Name}! {Student Name}'s results are out. Total Score: {Total Score}. View details here: {Link}");
-        if (type === 'portal') setMessage("Dear {Parent Name}, you can now view {Student Name}'s full report card online. \nLink: {Link}\nStudent ID: {Student ID}\nPIN: {PIN}\n\nPlease keep these credentials safe.");
-        if (type === 'emergency') setMessage("NOTICE: School will be closed tomorrow due to heavy rains. Please stay safe.");
+        if (type === 'fee') setMessage(`Dear {Parent Name}, please pay outstanding fees of ${currency.code} {Balance} for {Student Name}. Thank you.`);
+        if (type === 'result') setMessage("Dear {Parent Name}, {Student Name}'s term report is ready. Total Score: {Total Score}. View at {Link} PIN: {PIN}");
+        if (type === 'portal') setMessage("Dear {Parent Name}, view {Student Name}'s report online at {Link} Student ID: {Student ID} PIN: {PIN}");
+        if (type === 'emergency') setMessage("URGENT NOTICE: School is closed tomorrow. Please keep children safe at home.");
     };
 
     return (
@@ -430,30 +585,88 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                 </div>
             </div>
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-                <h3 className="font-bold text-slate-800 flex items-center gap-2">
-                    <Users className="h-5 w-5 text-slate-500" /> Select Target Audience
-                </h3>
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                    <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                        <Users className="h-5 w-5 text-slate-500" /> Select Target Audience
+                    </h3>
+                    {recipient !== 'Test Phone' && (
+                        <div className="text-xs font-semibold px-3 py-1 rounded-full bg-slate-100 text-slate-600 flex items-center gap-2">
+                            {countingAudience ? (
+                                <span className="animate-pulse">Checking audience...</span>
+                            ) : (
+                                <>
+                                    <span className="flex items-center gap-1 text-green-700 font-bold">
+                                        <UserCheck className="h-3.5 w-3.5" /> {audienceStats.valid} Valid Phone{audienceStats.valid !== 1 ? 's' : ''}
+                                    </span>
+                                    {audienceStats.missing > 0 && (
+                                        <span className="flex items-center gap-1 text-amber-600">
+                                            • <UserX className="h-3.5 w-3.5" /> {audienceStats.missing} No/Default Phone
+                                        </span>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    )}
+                </div>
+
                 <div className="space-y-4">
-                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
-                        {['Debtors', 'All Parents', 'Results', 'Teachers', 'Specific Class', 'Single Student'].map((r) => (
+                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2 md:gap-3">
+                        {[
+                            { id: 'Debtors', label: 'Debtors' },
+                            { id: 'All Parents', label: 'All Parents' },
+                            { id: 'Results', label: 'Results' },
+                            { id: 'Teachers', label: 'Teachers' },
+                            { id: 'Specific Class', label: 'Specific Class' },
+                            { id: 'Single Student', label: 'Single Student' },
+                            { id: 'Test Phone', label: '🧪 Test SMS' }
+                        ].map((r) => (
                             <button
-                                key={r}
-                                onClick={() => { setRecipient(r); setTargetStudentSearch(''); setSelectedStudent(null); }}
-                                className={`p-3 md:p-4 rounded-xl border-2 text-left transition-all relative overflow-hidden ${recipient === r ? 'border-primary-600 bg-primary-50' : 'border-slate-100 hover:border-slate-300'}`}
+                                key={r.id}
+                                onClick={() => { setRecipient(r.id); setTargetStudentSearch(''); setSelectedStudent(null); }}
+                                className={`p-3 rounded-xl border-2 text-left transition-all relative overflow-hidden ${recipient === r.id ? 'border-primary-600 bg-primary-50 ring-2 ring-primary-100' : 'border-slate-100 hover:border-slate-300'}`}
                             >
-                                <span className="block font-bold text-slate-700 text-sm md:text-base">{r}</span>
+                                <span className="block font-bold text-slate-700 text-xs md:text-sm">{r.label}</span>
                             </button>
                         ))}
                     </div>
 
                     {/* Conditional Selectors */}
+                    {recipient === 'Test Phone' && (
+                        <div className="bg-amber-50/70 p-4 rounded-xl border border-amber-200 animate-in slide-in-from-top-2 space-y-2">
+                            <div className="flex items-center gap-2 text-amber-800 font-bold text-sm">
+                                <Smartphone className="h-4 w-4" /> Send Single Test SMS (Verify before blasting)
+                            </div>
+                            <p className="text-xs text-amber-700 leading-relaxed">
+                                Enter your personal Ghana mobile phone number below. We will send 1 test message with sample student details so you can preview formatting and delivery.
+                            </p>
+                            <div className="flex flex-col sm:flex-row gap-2 pt-1 max-w-md">
+                                <input
+                                    type="tel"
+                                    placeholder="e.g. 0502560760"
+                                    value={testPhoneNumber}
+                                    onChange={(e) => setTestPhoneNumber(e.target.value)}
+                                    className="flex-1 px-3 py-2 border border-amber-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 bg-white"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => sendTestSMSMutation.mutate()}
+                                    disabled={sendTestSMSMutation.isPending || !message || !testPhoneNumber}
+                                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                                >
+                                    {sendTestSMSMutation.isPending ? 'Sending...' : 'Send Test Now'}
+                                    {!sendTestSMSMutation.isPending && <Send className="h-3.5 w-3.5" />}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {recipient === 'Specific Class' && (
                         <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 animate-in slide-in-from-top-2">
                             <label className="block text-sm font-bold text-slate-700 mb-2">Select Class</label>
                             <select
                                 value={selectedClass}
                                 onChange={(e) => setSelectedClass(e.target.value)}
-                                className="w-full md:w-1/2 p-2 border rounded-lg"
+                                className="w-full md:w-1/2 p-2 border rounded-lg bg-white"
                             >
                                 {classes.map((c: string) => <option key={c} value={c}>{c}</option>)}
                             </select>
@@ -479,6 +692,7 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                                     <div className="mt-2 flex items-center gap-2 text-sm bg-green-50 text-green-700 px-3 py-2 rounded-lg border border-green-100">
                                         <CheckCircle className="h-4 w-4" />
                                         Selected: <b>{selectedStudent.name}</b> ({selectedStudent.class})
+                                        <span className="text-xs text-slate-500 ml-1">Phone: {selectedStudent.parent_phone || 'None'}</span>
                                         <button onClick={() => setSelectedStudent(null)} className="ml-auto text-xs underline">Change</button>
                                     </div>
                                 )}
@@ -524,44 +738,138 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                 </div>
 
                 <div className="space-y-2">
-                    <div className="flex items-center gap-2 overflow-x-auto py-2 scrollbar-thin">
-                        <div className="flex items-center gap-1 text-xs font-bold text-primary-700 bg-primary-50 px-2 py-1 rounded-md whitespace-nowrap">
-                            <Sparkles className="h-3 w-3" /> Personalize:
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                        <div className="flex items-center gap-2 overflow-x-auto py-1 scrollbar-thin max-w-full">
+                            <div className="flex items-center gap-1 text-xs font-bold text-primary-700 bg-primary-50 px-2 py-1 rounded-md whitespace-nowrap">
+                                <Sparkles className="h-3 w-3" /> Insert:
+                            </div>
+                            {getVariables().map(v => (
+                                <button
+                                    key={v}
+                                    onClick={() => insertVariable(v)}
+                                    className="px-2 py-1 rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-xs font-mono hover:bg-white hover:border-primary-300 hover:text-primary-600 transition-colors whitespace-nowrap"
+                                >
+                                    {v}
+                                </button>
+                            ))}
                         </div>
-                        {getVariables().map(v => (
+
+                        <div className="flex items-center gap-2">
+                            {/* Live Preview Toggle */}
                             <button
-                                key={v}
-                                onClick={() => insertVariable(v)}
-                                className="px-2 py-1 rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-xs font-mono hover:bg-white hover:border-primary-300 hover:text-primary-600 transition-colors whitespace-nowrap"
+                                type="button"
+                                onClick={() => setShowPreview(!showPreview)}
+                                disabled={!message}
+                                className={`text-xs font-bold px-2.5 py-1 rounded-md border transition-all flex items-center gap-1.5 ${
+                                    showPreview
+                                        ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:border-primary-300'
+                                } disabled:opacity-40 disabled:cursor-not-allowed`}
                             >
-                                {v}
+                                <Smartphone className="h-3 w-3" />
+                                <span>{showPreview ? 'Hide Preview' : 'Preview SMS'}</span>
                             </button>
-                        ))}
+
+                            {/* 1-SMS Cap Toggle */}
+                            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer select-none whitespace-nowrap bg-slate-50 px-2.5 py-1 rounded-md border border-slate-200 hover:bg-white">
+                                <input
+                                    type="checkbox"
+                                    checked={limitToOneSms}
+                                    onChange={(e) => setLimitToOneSms(e.target.checked)}
+                                    className="rounded text-primary-600 focus:ring-primary-500 h-3.5 w-3.5"
+                                />
+                                <span>Cap at 1 SMS</span>
+                            </label>
+                        </div>
                     </div>
 
                     <div className="relative">
                         <textarea
                             ref={textAreaRef}
                             value={message}
+                            maxLength={limitToOneSms ? 160 : 480}
                             onChange={e => setMessage(e.target.value)}
-                            className="w-full h-40 p-4 border border-slate-300 rounded-xl focus:ring-2 focus:ring-primary-600 outline-none resize-none font-sans text-base leading-relaxed"
+                            className="w-full h-36 p-4 border border-slate-300 rounded-xl focus:ring-2 focus:ring-primary-600 outline-none resize-none font-sans text-base leading-relaxed"
                             placeholder={`Type your message here. Click variables above to insert dynamic data.\ne.g. Dear {Parent Name}...`}
                         ></textarea>
-                        <div className="absolute bottom-3 right-3 text-xs font-medium text-slate-400 bg-white px-2 py-1 rounded shadow-sm border border-slate-100">
-                            {message.length} chars • {Math.ceil(message.length / 160) || 1} SMS unit(s)
+                        <div className="absolute bottom-3 right-3 text-xs font-medium bg-white/95 px-2.5 py-1 rounded-md shadow-sm border border-slate-100 flex items-center gap-2">
+                            <span className={limitToOneSms && message.length >= 150 ? 'text-red-600 font-bold' : message.length > 135 ? 'text-amber-600 font-bold' : 'text-slate-600'}>
+                                {message.length}{limitToOneSms ? '/160' : ''} chars
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className={Math.ceil((message.length || 1) / 160) > 1 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
+                                {Math.ceil((message.length || 1) / 160) || 1} SMS unit{Math.ceil((message.length || 1) / 160) !== 1 ? 's' : ''}
+                            </span>
                         </div>
                     </div>
+
+                    {/* Live Parent Phone Bubble Preview */}
+                    {showPreview && message && (
+                        <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 animate-in slide-in-from-top-2 space-y-2">
+                            <div className="flex items-center justify-between text-xs">
+                                <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                                    <Smartphone className="h-3.5 w-3.5 text-primary-600" />
+                                    How it appears on a Parent's Phone:
+                                </span>
+                                <span className="text-slate-500 font-mono text-[11px]">
+                                    {sampleMessagePreview.length} chars • {Math.ceil(sampleMessagePreview.length / 160) || 1} SMS unit(s)
+                                </span>
+                            </div>
+
+                            {/* SMS Chat Bubble */}
+                            <div className="bg-white p-3.5 rounded-2xl rounded-tl-sm border border-slate-200/90 shadow-sm max-w-lg space-y-1">
+                                <div className="text-[10px] font-bold text-primary-700 uppercase tracking-wider flex items-center justify-between border-b border-slate-100 pb-1">
+                                    <span>From: {schoolName || 'Amanpene'}</span>
+                                    <span className="text-slate-400 font-normal">Now</span>
+                                </div>
+                                <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pt-1 font-sans">
+                                    {sampleMessagePreview}
+                                </p>
+                            </div>
+                            <p className="text-[11px] text-slate-500 italic">
+                                * Tags like {"{Student Name}"} and {"{Parent Name}"} are automatically replaced with each parent's real details.
+                            </p>
+                        </div>
+                    )}
                 </div>
 
-                <div className="flex justify-end">
-                    <button
-                        onClick={() => sendSMSMutation.mutate()}
-                        disabled={sendSMSMutation.isPending || !message}
-                        className="w-full md:w-auto px-8 bg-primary-600 text-white py-3 rounded-xl font-bold hover:bg-primary-700 transition-colors shadow-lg flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                        {sendSMSMutation.isPending ? 'Personalizing & Sending...' : 'Send Blast Message'}
-                        {!sendSMSMutation.isPending && <Send className="h-4 w-4" />}
-                    </button>
+                <div className="flex flex-col sm:flex-row justify-between items-center gap-4 pt-2 border-t border-slate-100">
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                        {recipient !== 'Test Phone' && (
+                            <>
+                                <span>
+                                    Recipients: <b className="text-slate-800">{audienceStats.valid}</b>
+                                </span>
+                                <span>•</span>
+                                <span>
+                                    Est. Cost:{' '}
+                                    <b className="text-primary-700">
+                                        {audienceStats.valid * (Math.ceil((message.length || 1) / 160) || 1)} SMS Credits
+                                    </b>
+                                </span>
+                            </>
+                        )}
+                        {recipient === 'Test Phone' && (
+                            <span className="text-amber-700 font-medium">
+                                Test mode active: 1 message will be sent to {testPhoneNumber || '(enter phone above)'}
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                        <button
+                            onClick={() => sendSMSMutation.mutate()}
+                            disabled={sendSMSMutation.isPending || sendTestSMSMutation.isPending || !message || (recipient !== 'Test Phone' && audienceStats.valid === 0)}
+                            className="w-full sm:w-auto px-8 bg-primary-600 text-white py-3 rounded-xl font-bold hover:bg-primary-700 transition-colors shadow-lg flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {sendSMSMutation.isPending
+                                ? 'Personalizing & Sending...'
+                                : recipient === 'Test Phone'
+                                ? 'Send Test SMS'
+                                : `Send Blast to ${audienceStats.valid} Parent${audienceStats.valid !== 1 ? 's' : ''}`}
+                            {!sendSMSMutation.isPending && <Send className="h-4 w-4" />}
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

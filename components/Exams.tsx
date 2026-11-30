@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import ReportCard from './ReportCard';
 import { supabase } from '../utils/supabaseClient';
-import { sendHubtelSms } from '../utils/sms';
+import { sendHubtelSms, isRealParentPhone } from '../utils/sms';
 import { uploadToCloudinary } from '../utils/cloudinary';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useReactToPrint } from 'react-to-print';
@@ -1085,56 +1085,191 @@ const ExamsInner: React.FC<ExamsProps> = ({ currentUser, activeModules }) => {
         }
     });
 
-    const sendResultNotifications = async (className: string) => {
+    // Helper: Abbreviate subject names for dense 2-SMS text reports
+    const abbreviateSubject = (name: string): string => {
+        if (!name) return 'Subj';
+        const clean = name.trim();
+        const map: Record<string, string> = {
+            'Mathematics': 'Math',
+            'English Language': 'Eng',
+            'English': 'Eng',
+            'Integrated Science': 'Sci',
+            'Science': 'Sci',
+            'Social Studies': 'Soc',
+            'Religious and Moral Education': 'RME',
+            'Religious & Moral Education': 'RME',
+            'R.M.E': 'RME',
+            'RME': 'RME',
+            'Information and Communications Technology': 'ICT',
+            'Information & Communications Technology': 'ICT',
+            'Information Communication Technology': 'ICT',
+            'ICT': 'ICT',
+            'Computing': 'Comp',
+            'French': 'Fr',
+            'Ghanaian Language': 'Gh.Lang',
+            'Fante': 'Fan',
+            'Twi': 'Twi',
+            'Asante Twi': 'Twi',
+            'Akuapem Twi': 'Twi',
+            'Ga': 'Ga',
+            'Ewe': 'Ewe',
+            'Creative Arts': 'C.Arts',
+            'Basic Design and Technology': 'BDT',
+            'BDT': 'BDT',
+            'Career Technology': 'Career.Tech',
+            'Physical Education': 'PE',
+            'Physical and Health Education': 'PHE',
+            'Our World Our People': 'OWOP',
+            'History of Ghana': 'Hist',
+            'History': 'Hist',
+            'Music': 'Mus'
+        };
+        if (map[clean]) return map[clean];
+        // Fallback: take first 4-5 chars
+        return clean.length <= 5 ? clean : clean.substring(0, 4);
+    };
+
+    const sendResultNotifications = async (
+        className: string,
+        mode: 'portal' | 'full' = 'portal'
+    ) => {
         try {
             const cleanPhone = (p: string) => p?.replace(/\s+/g, '') || '';
             const PORTAL_LINK = 'https://parent.base16schools.com/login';
 
-            // 1. Get recipients
-            const targetStudents = (students as Student[]).filter(s => s.class === className && s.parent_phone);
+            // 1. Get recipients with valid Ghana mobile phone numbers
+            const targetStudents = (students as Student[]).filter(
+                s => s.class?.trim().toLowerCase() === className?.trim().toLowerCase() && isRealParentPhone(s.parent_phone)
+            );
 
-            if (targetStudents.length === 0) return; // No parents to notify
+            if (targetStudents.length === 0) return { count: 0, skipped: 0 };
 
-            // 2. Prepare Data
-            const recipientsData = targetStudents.map(s => ({
-                phone: cleanPhone(s.parent_phone!),
-                vars: {
-                    '{Parent Name}': s.parent_name || 'Parent',
-                    '{Student Name}': s.name,
-                    '{Student ID}': s.admission_no || s.id.substring(0, 8).toUpperCase(),
-                    '{PIN}': s.pin || 'N/A',
-                    '{Total Score}': 'CHECK PORTAL',
-                    '{Link}': PORTAL_LINK
-                }
-            })).filter(r => r.phone.length >= 9);
+            // Fetch class-wide results fresh if in full mode to build subjects breakdown
+            let classResultsMap: Record<string, Result[]> = {};
+            let studentRankMap: Record<string, { position: number; total: number }> = {};
 
-            if (recipientsData.length === 0) return;
+            if (mode === 'full') {
+                const freshResults = await fetchResults(
+                    schoolId!,
+                    currentTerm?.toUpperCase(),
+                    currentYear?.toUpperCase(),
+                    className,
+                    undefined
+                );
 
-            const message = "Good news {Parent Name}! {Student Name}'s results are out. Total Score: {Total Score}. View details here: {Link}";
+                // Group by student
+                freshResults.forEach((r: Result) => {
+                    if (!r.studentId) return;
+                    if (!classResultsMap[r.studentId]) classResultsMap[r.studentId] = [];
+                    classResultsMap[r.studentId].push(r);
+                });
+
+                // Compute positions based on totals
+                const totals: Record<string, number> = {};
+                freshResults.forEach((r: Result) => {
+                    if (!r.studentId) return;
+                    totals[r.studentId] = (totals[r.studentId] || 0) + Number(r.total || 0);
+                });
+
+                const sorted = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+                let lastScore = -1;
+                let lastRank = 0;
+                sorted.forEach(([stId, score], idx) => {
+                    if (score !== lastScore) {
+                        lastRank = idx + 1;
+                        lastScore = score;
+                    }
+                    studentRankMap[stId] = { position: lastRank, total: sorted.length };
+                });
+            }
+
+            // 2. Prepare Data & Personalized message template
+            let recipientsData: any[] = [];
+            let templateMessage = '';
+            let unitsPerStudent = 1;
+
+            if (mode === 'full') {
+                unitsPerStudent = 2; // 2 SMS units (typically ~240-290 chars)
+                templateMessage = '{School}\nREPORT: {Student Name}\n{Class} | {Term}\nPos: {Position} | Total: {Total}\n\n{Subjects}\n\nAvg: {Average}%{RemarkSnippet}\nLogin: {Link} PIN: {PIN}';
+
+                recipientsData = targetStudents.map(s => {
+                    const stResults = classResultsMap[s.id] || [];
+                    const rank = studentRankMap[s.id];
+                    const totalScore = stResults.reduce((sum, r) => sum + Number(r.total || 0), 0);
+                    const avg = stResults.length > 0 ? (totalScore / stResults.length).toFixed(1) : '0';
+                    const posStr = rank ? `${toOrdinal(rank.position)} of ${rank.total}` : '—';
+
+                    // Build dense subjects line: e.g. "Math:85 Eng:78 Sci:82 RME:74 ICT:88"
+                    const subjsText = stResults.length > 0
+                        ? stResults.map(r => `${abbreviateSubject(r.subject)}:${Math.round(Number(r.total || 0))}`).join(' ')
+                        : 'No marks recorded';
+
+                    // Saved remark snippet if space permits
+                    const savedReport = (allReportCards as any[]).find((rc: any) => rc.student_id === s.id);
+                    const remarkRaw = savedReport?.teacher_remark || '';
+                    const remarkSnippet = remarkRaw ? `\nRemark: ${remarkRaw.length > 30 ? remarkRaw.substring(0, 27) + '...' : remarkRaw}` : '';
+
+                    return {
+                        phone: cleanPhone(s.parent_phone!),
+                        vars: {
+                            '{School}': (schoolInfo?.name || 'School').substring(0, 28),
+                            '{Student Name}': s.name,
+                            '{Class}': s.class,
+                            '{Term}': currentTerm || 'Term',
+                            '{Position}': posStr,
+                            '{Total}': totalScore,
+                            '{Average}': avg,
+                            '{Subjects}': subjsText,
+                            '{RemarkSnippet}': remarkSnippet,
+                            '{Link}': PORTAL_LINK,
+                            '{PIN}': s.pin || 'N/A'
+                        }
+                    };
+                });
+            } else {
+                // Mode: 'portal' (Clean 1-SMS Alert)
+                unitsPerStudent = 1;
+                templateMessage = "Dear {Parent Name}, {Student Name}'s term report is ready. Total Score: {Total Score}. View at {Link} PIN: {PIN}";
+
+                recipientsData = targetStudents.map(s => ({
+                    phone: cleanPhone(s.parent_phone!),
+                    vars: {
+                        '{Parent Name}': s.parent_name || 'Parent',
+                        '{Student Name}': s.name,
+                        '{Student ID}': s.admission_no || s.id.substring(0, 8).toUpperCase(),
+                        '{PIN}': s.pin || 'N/A',
+                        '{Total Score}': 'CHECK PORTAL',
+                        '{Link}': PORTAL_LINK
+                    }
+                }));
+            }
+
+            if (recipientsData.length === 0) return { count: 0, skipped: 0 };
 
             // 3. Send SMS via Hubtel Gateway
-            await sendHubtelSms({
+            const result = await sendHubtelSms({
                 recipients: recipientsData,
-                message,
+                message: templateMessage,
                 schoolName: schoolInfo?.name
             });
 
             // 4. Billing & Logging
-            await supabase.rpc('deduct_sms_credits', { p_school_id: schoolId, p_count: recipientsData.length });
+            const creditsToDeduct = result.count * unitsPerStudent;
+            await supabase.rpc('deduct_sms_credits', { p_school_id: schoolId, p_count: creditsToDeduct });
 
             await supabase.from('message_logs').insert({
                 school_id: schoolId,
                 date: new Date().toISOString().split('T')[0],
-                type: 'Result Notification',
+                type: mode === 'full' ? 'Full Report Card SMS' : 'Report Alert SMS',
                 recipient: `Parents of ${className}`,
-                content: message,
+                content: mode === 'full' ? `Full 2-SMS Terminal Reports sent to ${result.count} parents` : templateMessage,
                 status: 'Delivered'
             });
 
-            // success (silent)
-        } catch (err) {
+            return result;
+        } catch (err: any) {
             console.error("Failed to send result notifications:", err);
-            toast('warning', 'Results Released', 'Results released, but SMS notifications failed. Check your SMS balance.');
+            throw err;
         }
     };
 
@@ -1557,18 +1692,26 @@ const ExamsInner: React.FC<ExamsProps> = ({ currentUser, activeModules }) => {
     };
     const toggleMarkEntry = (enable: boolean) => toggleMarkEntryMutation.mutate(enable);
 
-    const handleConfirmRelease = async (className: string, sendSms: boolean) => {
+    const handleConfirmRelease = async (
+        className: string, 
+        smsOption: 'none' | 'portal' | 'full' = 'none'
+    ) => {
         try {
             await publishResultsMutation.mutateAsync(className);
-            if (sendSms) {
-                await sendResultNotifications(className);
-                toast('success', 'Results Released', 'Results released & SMS notifications sent to parents!');
+            if (smsOption !== 'none') {
+                try {
+                    const res = await sendResultNotifications(className, smsOption);
+                    const label = smsOption === 'full' ? 'Full Report Card SMS' : 'Report Alert SMS';
+                    toast('success', 'Results Released & SMS Sent', `${label} dispatched to ${res?.count || 0} parent(s)!`);
+                } catch (smsErr: any) {
+                    toast('warning', 'Results Released (SMS Failed)', smsErr.message || 'Check your SMS balance in Settings.');
+                }
             } else {
-                toast('success', 'Results Released', `Results published successfully for ${className}.`);
+                toast('success', 'Results Released', `Results published successfully to parent app for ${className}.`);
             }
             setReleaseModalData(null);
-        } catch (e) {
-            // Error alert handled by mutation onError or sendResultNotifications catch
+        } catch (e: any) {
+            toast('error', 'Release Failed', e.message || 'Could not publish class results.');
         }
     };
 
