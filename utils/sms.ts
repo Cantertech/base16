@@ -87,7 +87,10 @@ export async function sendSms(params: SendSmsParams): Promise<SendSmsResult> {
         throw new Error('No valid parent phone numbers found — all recipients have placeholder numbers.');
     }
 
-    const finalMessage = schoolName ? `${schoolName}\n${message}` : message;
+    // Do NOT prepend schoolName to the body text because:
+    // 1) The approved Sender ID (e.g. "Amanpene") already identifies the school at the top of the SMS.
+    // 2) Prepending 30+ chars quietly pushes messages over the 160-char limit and doubles SMS costs!
+    const finalMessage = message;
 
     // Dispatches SMS via the deployed Supabase Edge Function 'send-sms'
     // SasuSync/Hubtel credentials are stored securely in Supabase Edge Function secrets
