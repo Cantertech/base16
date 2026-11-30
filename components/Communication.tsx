@@ -737,52 +737,66 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                     </div>
                 </div>
 
-                <div className="space-y-2">
-                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                        <div className="flex items-center gap-2 overflow-x-auto py-1 scrollbar-thin max-w-full">
-                            <div className="flex items-center gap-1 text-xs font-bold text-primary-700 bg-primary-50 px-2 py-1 rounded-md whitespace-nowrap">
-                                <Sparkles className="h-3 w-3" /> Insert:
-                            </div>
-                            {getVariables().map(v => (
-                                <button
-                                    key={v}
-                                    onClick={() => insertVariable(v)}
-                                    className="px-2 py-1 rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-xs font-mono hover:bg-white hover:border-primary-300 hover:text-primary-600 transition-colors whitespace-nowrap"
-                                >
-                                    {v}
-                                </button>
-                            ))}
-                        </div>
-
+                <div className="space-y-3">
+                    {/* Toolbar Row 1: Actions & Tools */}
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             {/* Live Preview Toggle */}
                             <button
                                 type="button"
                                 onClick={() => setShowPreview(!showPreview)}
                                 disabled={!message}
-                                className={`text-xs font-bold px-2.5 py-1 rounded-md border transition-all flex items-center gap-1.5 ${
+                                className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-all flex items-center gap-1.5 shadow-sm ${
                                     showPreview
-                                        ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                                        : 'bg-white text-slate-600 border-slate-200 hover:border-primary-300'
+                                        ? 'bg-primary-600 text-white border-primary-600'
+                                        : 'bg-white text-slate-700 border-slate-200 hover:border-primary-400 hover:text-primary-600'
                                 } disabled:opacity-40 disabled:cursor-not-allowed`}
                             >
-                                <Smartphone className="h-3 w-3" />
+                                <Smartphone className="h-3.5 w-3.5" />
                                 <span>{showPreview ? 'Hide Preview' : 'Preview SMS'}</span>
                             </button>
 
                             {/* 1-SMS Cap Toggle */}
-                            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer select-none whitespace-nowrap bg-slate-50 px-2.5 py-1 rounded-md border border-slate-200 hover:bg-white">
+                            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-slate-300 shadow-sm">
                                 <input
                                     type="checkbox"
                                     checked={limitToOneSms}
                                     onChange={(e) => setLimitToOneSms(e.target.checked)}
                                     className="rounded text-primary-600 focus:ring-primary-500 h-3.5 w-3.5"
                                 />
-                                <span>Cap at 1 SMS</span>
+                                <span>Cap at 1 SMS (Max 160)</span>
                             </label>
+                        </div>
+
+                        {/* Character count / segment badge */}
+                        <div className="text-xs font-medium text-slate-500 flex items-center gap-2">
+                            <span className={limitToOneSms && message.length >= 150 ? 'text-red-600 font-bold' : message.length > 135 ? 'text-amber-600 font-bold' : 'text-slate-600'}>
+                                {message.length}{limitToOneSms ? '/160' : ''} chars
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className={Math.ceil((message.length || 1) / 160) > 1 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
+                                {Math.ceil((message.length || 1) / 160) || 1} SMS unit{Math.ceil((message.length || 1) / 160) !== 1 ? 's' : ''}
+                            </span>
                         </div>
                     </div>
 
+                    {/* Toolbar Row 2: Dynamic Variables */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-primary-700 bg-primary-50 px-2 py-1 rounded-md flex items-center gap-1 mr-1">
+                            <Sparkles className="h-3 w-3" /> Insert:
+                        </span>
+                        {getVariables().map(v => (
+                            <button
+                                key={v}
+                                onClick={() => insertVariable(v)}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-xs font-mono hover:bg-white hover:border-primary-400 hover:text-primary-600 transition-colors shadow-2xs"
+                            >
+                                {v}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Message Area */}
                     <div className="relative">
                         <textarea
                             ref={textAreaRef}
@@ -792,15 +806,6 @@ const ComposeSMS = ({ balance, currentUser }: { balance: number, currentUser: an
                             className="w-full h-36 p-4 border border-slate-300 rounded-xl focus:ring-2 focus:ring-primary-600 outline-none resize-none font-sans text-base leading-relaxed"
                             placeholder={`Type your message here. Click variables above to insert dynamic data.\ne.g. Dear {Parent Name}...`}
                         ></textarea>
-                        <div className="absolute bottom-3 right-3 text-xs font-medium bg-white/95 px-2.5 py-1 rounded-md shadow-sm border border-slate-100 flex items-center gap-2">
-                            <span className={limitToOneSms && message.length >= 150 ? 'text-red-600 font-bold' : message.length > 135 ? 'text-amber-600 font-bold' : 'text-slate-600'}>
-                                {message.length}{limitToOneSms ? '/160' : ''} chars
-                            </span>
-                            <span className="text-slate-300">•</span>
-                            <span className={Math.ceil((message.length || 1) / 160) > 1 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
-                                {Math.ceil((message.length || 1) / 160) || 1} SMS unit{Math.ceil((message.length || 1) / 160) !== 1 ? 's' : ''}
-                            </span>
-                        </div>
                     </div>
 
                     {/* Live Parent Phone Bubble Preview */}
